@@ -129,21 +129,65 @@
             const operation = document.getElementById('operation').value;
             const password = document.getElementById('passwordText').value || 'Password!!';
 
-            if (operation === 'encrypt') {
-                const {output, key} = await encrypt(inputText, password);
-                document.getElementById('outputText').value = `Ciphertext: ${btoa(output)}\n\nKey: ${btoa(key)}`;
-            } else if (operation === 'decrypt') {
-                document.getElementById('outputText').value = await decrypt(atob(inputText), atob(password));
-            } else {
-                alert('Please select a valid operation.');
+            try {
+                if (operation === 'encrypt') {
+                    const {output, aesKey, hmacKey} = await encrypt(inputText, password);
+                    // Convert to base64 for display
+                    const outputB64 = btoa(String.fromCharCode(...output));
+                    const aesKeyB64 = btoa(String.fromCharCode(...aesKey));
+                    const hmacKeyB64 = btoa(String.fromCharCode(...hmacKey));
+                    document.getElementById('outputText').value = `Ciphertext: ${outputB64}\n\nAES Key: ${aesKeyB64}\n\nHMAC Key: ${hmacKeyB64}`;
+                } else if (operation === 'decrypt') {
+                    // Parse the input - expecting format from encryption output
+                    const lines = inputText.split('\n');
+                    let ciphertextB64, aesKeyB64, hmacKeyB64;
+                    
+                    // Try to parse structured format first
+                    if (lines.length >= 3) {
+                        ciphertextB64 = lines[0].replace('Ciphertext: ', '').trim();
+                        aesKeyB64 = lines[2].replace('AES Key: ', '').trim();
+                        hmacKeyB64 = lines[4]?.replace('HMAC Key: ', '').trim();
+                    } else {
+                        // Fallback: assume raw base64 ciphertext and password-derived keys
+                        ciphertextB64 = inputText.trim();
+                        // Derive keys from password
+                        const tempCipher = Uint8Array.from(atob(ciphertextB64), c => c.charCodeAt(0));
+                        const salt = tempCipher.subarray(0, 16);
+                        const {aesKey, hmacKey} = await getKeyIV(password, salt);
+                        aesKeyB64 = btoa(String.fromCharCode(...aesKey));
+                        hmacKeyB64 = btoa(String.fromCharCode(...hmacKey));
+                    }
+                    
+                    // Convert from base64
+                    const ciphertext = Uint8Array.from(atob(ciphertextB64), c => c.charCodeAt(0));
+                    const aesKey = Uint8Array.from(atob(aesKeyB64), c => c.charCodeAt(0));
+                    const hmacKey = Uint8Array.from(atob(hmacKeyB64), c => c.charCodeAt(0));
+                    
+                    const plaintext = await decrypt(ciphertext, aesKey, hmacKey);
+                    document.getElementById('outputText').value = plaintext;
+                }
+            } catch (error) {
+                document.getElementById('outputText').value = `Error: ${error.message}`;
             }
         }
 
+        // Test the implementation
         (async () => {
-            const msg = "Hello AES CBC!";
-            const {output, key} = await encrypt(msg, "password");
-            const dec = decrypt(output.toString(), key.toString());
-            console.log(dec); // should log: Hello AES CBC!
+            try {
+                const msg = "Hello AES CBC with HMAC!";
+                console.log("Testing encryption/decryption...");
+                const {output, aesKey, hmacKey} = await encrypt(msg, "password");
+                console.log("Encrypted successfully");
+                const dec = await decrypt(output, aesKey, hmacKey);
+                console.log("Decrypted:", dec); // should log: Hello AES CBC with HMAC!
+                if (dec === msg) {
+                    console.log("✓ Test passed!");
+                } else {
+                    console.error("✗ Test failed - decrypted text doesn't match");
+                }
+            } catch (error) {
+                console.error("Test failed:", error);
+            }
         })();
     </script>
 </body>

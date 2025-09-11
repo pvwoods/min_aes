@@ -8,7 +8,7 @@ if (typeof window === 'undefined') {
 } else {
     crypto = window.crypto || window.msCrypto;
 }
-console.log('Using crypto:', crypto);
+// Using crypto library
 
 // S-Box, Inverse S-Box, and Rcon values used in AES
 // These are constants used in the AES algorithm for substitution and key expansion.
@@ -231,7 +231,6 @@ function pad(plaintext, blockSize = 16) {
 }
 
 function unpad(padded, blockSize = 16) {
-    console.log("Last 16 bytes of plaintext:", padded.slice(-16));
     if (padded.length === 0 || padded.length % blockSize !== 0) {
         throw new Error('Invalid padded data length');
     }
@@ -252,8 +251,6 @@ function unpad(padded, blockSize = 16) {
 }
 
 function split_blocks(data, blockSize = 16, padding = true) {
-    console.log(data);
-    console.log('split_blocks:', data.length, 'blockSize:', blockSize, 'padding:', padding);
     assert(data.length % blockSize === 0 || !padding, 'Data length must be a multiple of block size');
     let out = [];
     for(let i = 0; i < data.length; i += blockSize) {
@@ -276,7 +273,12 @@ class AES {
     }
 
     expandKey(key) {
-        let key_columns = bytes2matrix(key);
+        // Convert key bytes to columns (words)
+        let key_columns = [];
+        for (let i = 0; i < key.length; i += 4) {
+            key_columns.push([key[i], key[i+1], key[i+2], key[i+3]]);
+        }
+        
         let iterations = Math.floor(key.length / 4);
         let i = 1;
         while(key_columns.length < (4 * (this.rounds + 1))) {
@@ -404,65 +406,197 @@ async function pbkdf2(password, salt, iterations) {
             hash: "SHA-256"
         },
         keyMaterial,
-        384 // 16+16+16 bytes = 48 bytes = 384 bits
+        512 // 32+32 bytes = 64 bytes = 512 bits (AES-256 key + HMAC-256 key)
     );
     return new Uint8Array(derivedBits);
 }
 
 async function getKeyIV(password, salt, iterations = 100000) {
    const stretched = await pbkdf2(password, salt, iterations);
-   const key = stretched.subarray(0, 16);
-   const iv = stretched.subarray(16, 32);
-   const hmac = stretched.subarray(32, 48);
-   return { hmac, key, iv };
+   const aesKey = stretched.subarray(0, 32);  // 32 bytes for AES-256
+   const hmacKey = stretched.subarray(32, 64); // 32 bytes for HMAC-SHA256
+   return { aesKey, hmacKey };
+}
+
+async function computeHMAC(key, data) {
+    const cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        key,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"]
+    );
+    const signature = await crypto.subtle.sign("HMAC", cryptoKey, data);
+    return new Uint8Array(signature);
+}
+
+async function verifyHMAC(key, data, tag) {
+    const expectedTag = await computeHMAC(key, data);
+    // Constant-time comparison
+    if (expectedTag.length !== tag.length) {
+        return false;
+    }
+    let result = 0;
+    for (let i = 0; i < expectedTag.length; i++) {
+        result |= expectedTag[i] ^ tag[i];
+    }
+    return result === 0;
+}
+
+async function encryptWithHMAC(plaintext, aesKey, hmacKey) {
+    // Validate input parameters
+    if (aesKey.length !== 32) {
+        throw new Error('AES key must be exactly 32 bytes (256 bits)');
+    }
+    if (hmacKey.length !== 32) {
+        throw new Error('HMAC key must be exactly 32 bytes (256 bits)');
+    }
+    // Check keys are different
+    let keysEqual = true;
+    for (let i = 0; i < 32; i++) {
+        if (aesKey[i] !== hmacKey[i]) {
+            keysEqual = false;
+            break;
+        }
+    }
+    if (keysEqual) {
+        throw new Error('AES and HMAC keys must be different');
+    }
+    
+    // Generate random IV (16 bytes for AES)
+    const iv = crypto.getRandomValues(new Uint8Array(16));
+    
+    // Encrypt with AES-256-CBC
+    const aes = new AES(aesKey);
+    const encoder = new TextEncoder();
+    const plaintextBytes = encoder.encode(plaintext);
+    const encryptedBlocks = aes.encrypt_cbc(plaintextBytes, iv);
+    
+    // Flatten encrypted blocks into single array
+    const ciphertext = new Uint8Array(encryptedBlocks.length * 16);
+    for (let i = 0; i < encryptedBlocks.length; i++) {
+        ciphertext.set(encryptedBlocks[i], i * 16);
+    }
+    
+    // Construct auth_data = iv || ciphertext
+    const authData = new Uint8Array(iv.length + ciphertext.length);
+    authData.set(iv, 0);
+    authData.set(ciphertext, iv.length);
+    
+    // Compute HMAC tag
+    const hmacTag = await computeHMAC(hmacKey, authData);
+    
+    // Return iv || ciphertext || hmac_tag
+    const output = new Uint8Array(iv.length + ciphertext.length + hmacTag.length);
+    output.set(iv, 0);
+    output.set(ciphertext, iv.length);
+    output.set(hmacTag, iv.length + ciphertext.length);
+    
+    return output;
 }
 
 async function encrypt(text, password = 'a simple password') {
     const salt = crypto.getRandomValues(new Uint8Array(16));
-    const { hmac, key, iv } = await getKeyIV(password, salt);
-    const aes = new AES(key);
-    const encoder = new TextEncoder();
-    const textBytes = encoder.encode(text);
-    console.log('textBytes:', textBytes);
-    console.log('iv:', iv);
-    const encrypted = aes.encrypt_cbc(textBytes, iv);
-    const output = new Uint8Array(salt.length + hmac.length + iv.length + encrypted.length * 16);
+    const { aesKey, hmacKey } = await getKeyIV(password, salt);
+    
+    const encrypted = await encryptWithHMAC(text, aesKey, hmacKey);
+    
+    // Prepend salt to the output
+    const output = new Uint8Array(salt.length + encrypted.length);
     output.set(salt, 0);
-    output.set(hmac, salt.length);
-    output.set(iv, salt.length + hmac.length);
-    for (let i = 0; i < encrypted.length; i++) {
-        output.set(encrypted[i], salt.length + hmac.length + iv.length + i * 16);
+    output.set(encrypted, salt.length);
+    
+    if (typeof window !== 'undefined') {
+        window.KEYS = { aesKey, hmacKey }; // Store keys for testing in browser
     }
-    console.log('key:', key);
-    window.KEY = key; // Store the key in the global window object for decryption
-    return { output, key } ;
+    
+    return { output, aesKey, hmacKey };
 }
 
-function decrypt(text, key) {
-
-    key = new Uint8Array(key.split(',').map(Number));
-    assert(key.length === 16, 'Key must be 16 bytes');
-    const aes = new AES(key);
-
-    // convert string list to Uint8Array
-    const data = new Uint8Array(text.split(',').map(Number));
-    assert(data.length >= 48, 'Data must be at least 48 bytes (salt + hmac + iv + encrypted data)');
-
-    const salt = data.subarray(0, 16);
-    const hmac = data.subarray(16, 32);
-    const iv = data.subarray(32, 48);
-    const encryptedBytes = data.subarray(48);
-
-    // Ensure encryptedBytes is a multiple of 16
-    assert(encryptedBytes.length % 16 === 0, 'Encrypted data is not a multiple of block size');
-
-    const encryptedBlocks = [];
-    for (let i = 0; i < encryptedBytes.length; i += 16) {
-        encryptedBlocks.push(encryptedBytes.subarray(i, i + 16));
+async function decryptWithHMAC(encryptedData, aesKey, hmacKey) {
+    // Validate input parameters
+    if (aesKey.length !== 32) {
+        throw new Error('AES key must be exactly 32 bytes (256 bits)');
     }
-
-    console.log(encryptedBlocks.length, 'encrypted blocks:', encryptedBlocks);
-
+    if (hmacKey.length !== 32) {
+        throw new Error('HMAC key must be exactly 32 bytes (256 bits)');
+    }
+    
+    // Parse input: IV (16 bytes) || Ciphertext (variable) || HMAC tag (32 bytes)
+    if (encryptedData.length < 48) { // Minimum: 16 (IV) + 0 (empty ciphertext) + 32 (HMAC)
+        throw new Error('Invalid encrypted data length');
+    }
+    
+    const iv = encryptedData.subarray(0, 16);
+    const hmacTag = encryptedData.subarray(encryptedData.length - 32);
+    const ciphertext = encryptedData.subarray(16, encryptedData.length - 32);
+    
+    // Verify ciphertext is multiple of 16
+    if (ciphertext.length % 16 !== 0) {
+        throw new Error('Ciphertext length is not a multiple of block size');
+    }
+    
+    // Reconstruct auth_data = iv || ciphertext
+    const authData = new Uint8Array(iv.length + ciphertext.length);
+    authData.set(iv, 0);
+    authData.set(ciphertext, iv.length);
+    
+    // Verify HMAC
+    const isValid = await verifyHMAC(hmacKey, authData, hmacTag);
+    if (!isValid) {
+        throw new Error('Authentication failed');
+    }
+    
+    // Only decrypt if HMAC verification succeeds
+    const aes = new AES(aesKey);
+    const encryptedBlocks = [];
+    for (let i = 0; i < ciphertext.length; i += 16) {
+        encryptedBlocks.push(ciphertext.subarray(i, i + 16));
+    }
+    
     const decrypted = aes.decrypt_cbc(encryptedBlocks, iv);
     return new TextDecoder().decode(new Uint8Array(decrypted));
+}
+
+async function decrypt(encryptedDataWithSalt, aesKey, hmacKey) {
+    // Parse input based on how it's provided
+    let data;
+    if (typeof encryptedDataWithSalt === 'string') {
+        // If it's a string of comma-separated numbers
+        data = new Uint8Array(encryptedDataWithSalt.split(',').map(Number));
+    } else {
+        data = encryptedDataWithSalt;
+    }
+    
+    // If keys are provided as strings, convert them
+    if (typeof aesKey === 'string') {
+        aesKey = new Uint8Array(aesKey.split(',').map(Number));
+    }
+    if (typeof hmacKey === 'string') {
+        hmacKey = new Uint8Array(hmacKey.split(',').map(Number));
+    }
+    
+    // Extract salt (first 16 bytes) and encrypted data
+    if (data.length < 64) { // Minimum: 16 (salt) + 16 (IV) + 0 (empty ciphertext) + 32 (HMAC)
+        throw new Error('Invalid data length');
+    }
+    
+    const salt = data.subarray(0, 16);
+    const encryptedData = data.subarray(16);
+    
+    return await decryptWithHMAC(encryptedData, aesKey, hmacKey);
+}
+
+// Export for Node.js if running in Node environment
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        AES,
+        encrypt,
+        decrypt,
+        encryptWithHMAC,
+        decryptWithHMAC,
+        computeHMAC,
+        verifyHMAC,
+        getKeyIV
+    };
 }
