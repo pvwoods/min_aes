@@ -1,18 +1,15 @@
-// AES.js - Implementation of AES encryption and decryption
-
 'use strict';
 
-let crypto;
-if (typeof window === 'undefined') {
-    crypto = require('crypto');
-} else {
-    crypto = window.crypto || window.msCrypto;
-}
-console.log('Using crypto:', crypto);
+// Initialize crypto API based on environment
+const crypto = (() => {
+    if (typeof window === 'undefined') {
+        return require('crypto');
+    }
+    return window.crypto || window.msCrypto;
+})();
 
-// S-Box, Inverse S-Box, and Rcon values used in AES
-// These are constants used in the AES algorithm for substitution and key expansion.
-let s_box = [
+// AES S-Box lookup table for SubBytes transformation
+const S_BOX = [
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
     0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
     0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
@@ -31,7 +28,8 @@ let s_box = [
     0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16
 ];
 
-let inv_s_box = [
+// Inverse S-Box lookup table for InvSubBytes transformation
+const INV_S_BOX = [
     0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB,
     0x7C, 0xE3, 0x39, 0x82, 0x9B, 0x2F, 0xFF, 0x87, 0x34, 0x8E, 0x43, 0x44, 0xC4, 0xDE, 0xE9, 0xCB,
     0x54, 0x7B, 0x94, 0x32, 0xA6, 0xC2, 0x23, 0x3D, 0xEE, 0x4C, 0x95, 0x0B, 0x42, 0xFA, 0xC3, 0x4E,
@@ -50,144 +48,119 @@ let inv_s_box = [
     0x17, 0x2B, 0x04, 0x7E, 0xBA, 0x77, 0xD6, 0x26, 0xE1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0C, 0x7D
 ];
 
-let r_con = [
+// Round constants for key expansion
+const R_CON = [
     0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
     0x80, 0x1B, 0x36, 0x6C, 0xD8, 0xAB, 0x4D, 0x9A,
     0x2F, 0x5E, 0xBC, 0x63, 0xC6, 0x97, 0x35, 0x6A,
     0xD4, 0xB3, 0x7D, 0xFA, 0xEF, 0xC5, 0x91, 0x39
 ];
 
-function assert(condition, message) {
+// Utility function for runtime assertions
+const assert = (condition, message = "Assertion failed") => {
     if (!condition) {
-        throw new Error(message || "Assertion failed");
+        throw new Error(message);
     }
-}
+};
 
-function addRoundKey(state, roundKey) {
-    // XOR the state with the round key
+// XOR state with round key
+const addRoundKey = (state, roundKey) => {
     for (let i = 0; i < 4; i++) {
         for (let j = 0; j < 4; j++) {
             state[i][j] ^= roundKey[i][j];
         }
     }
     return state;
-}
+};
 
-function subBytes(state) {
-    // Apply the S-Box substitution to each byte in the state
+// Apply S-Box substitution to each byte in state
+const subBytes = (state) => {
     for (let i = 0; i < 4; i++) {
         for (let j = 0; j < 4; j++) {
-            state[i][j] = s_box[state[i][j]];
+            state[i][j] = S_BOX[state[i][j]];
         }
     }
     return state;
-}
+};
 
-function invSubBytes(state) {
-    // Apply the Inverse S-Box substitution to each byte in the state
+// Apply inverse S-Box substitution to each byte in state
+const invSubBytes = (state) => {
     for (let i = 0; i < 4; i++) {
         for (let j = 0; j < 4; j++) {
-            state[i][j] = inv_s_box[state[i][j]];
+            state[i][j] = INV_S_BOX[state[i][j]];
         }
     }
     return state;
-}
+};
 
-function shiftRows(s) {
-    // s is column-major: s[col][row]
-    // Row 1: left by 1
-    {
-        const r = 1;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[1], row[2], row[3], row[0]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
-    // Row 2: left by 2
-    {
-        const r = 2;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[2], row[3], row[0], row[1]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
-    // Row 3: left by 3 (i.e., right by 1)
-    {
-        const r = 3;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[3], row[0], row[1], row[2]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
+// Shift rows operation for AES encryption
+const shiftRows = (s) => {
+    // Row 1: shift left by 1
+    [s[0][1], s[1][1], s[2][1], s[3][1]] = [s[1][1], s[2][1], s[3][1], s[0][1]];
+    
+    // Row 2: shift left by 2
+    [s[0][2], s[1][2], s[2][2], s[3][2]] = [s[2][2], s[3][2], s[0][2], s[1][2]];
+    
+    // Row 3: shift left by 3
+    [s[0][3], s[1][3], s[2][3], s[3][3]] = [s[3][3], s[0][3], s[1][3], s[2][3]];
+    
     return s;
-}
+};
 
-function invShiftRows(s) {
-    // s is column-major: s[col][row]
-    // Row 1: right by 1
-    {
-        const r = 1;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[3], row[0], row[1], row[2]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
-    // Row 2: right by 2
-    {
-        const r = 2;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[2], row[3], row[0], row[1]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
-    // Row 3: right by 3 (i.e., left by 1)
-    {
-        const r = 3;
-        const row = [s[0][r], s[1][r], s[2][r], s[3][r]];
-        const rot = [row[1], row[2], row[3], row[0]];
-        s[0][r] = rot[0]; s[1][r] = rot[1]; s[2][r] = rot[2]; s[3][r] = rot[3];
-    }
+// Inverse shift rows operation for AES decryption
+const invShiftRows = (s) => {
+    // Row 1: shift right by 1
+    [s[0][1], s[1][1], s[2][1], s[3][1]] = [s[3][1], s[0][1], s[1][1], s[2][1]];
+    
+    // Row 2: shift right by 2
+    [s[0][2], s[1][2], s[2][2], s[3][2]] = [s[2][2], s[3][2], s[0][2], s[1][2]];
+    
+    // Row 3: shift right by 3
+    [s[0][3], s[1][3], s[2][3], s[3][3]] = [s[1][3], s[2][3], s[3][3], s[0][3]];
+    
     return s;
-}
+};
 
-// xtime function used in AES for multiplying by 2 in GF(2^8)
-function xtime(a) {
-    return (((a << 1) ^ ((a & 0x80) ? 0x1B : 0)) & 0xFF);
-}
+// Multiply by 2 in GF(2^8) with modulo reduction
+const xtime = (a) => (((a << 1) ^ ((a & 0x80) ? 0x1B : 0)) & 0xFF);
 
-// SubBytes transformation using the S-Box
-function mixSingleColumn(column) {
-    let a = column[0];
-    let b = column[1];
-    let c = column[2];
-    let d = column[3];
-
-    let t = a ^ b ^ c ^ d;
-
+// Mix single column operation for MixColumns transformation
+const mixSingleColumn = (column) => {
+    const [a, b, c, d] = column;
+    const t = a ^ b ^ c ^ d;
+    
     return [
         a ^ t ^ xtime(a ^ b),
         b ^ t ^ xtime(b ^ c),
         c ^ t ^ xtime(c ^ d),
         d ^ t ^ xtime(d ^ a)
     ];
-}
+};
 
-function mixColumns(state) {
+// Apply MixColumns transformation to state
+const mixColumns = (state) => {
     for (let i = 0; i < 4; i++) {
         state[i] = mixSingleColumn(state[i]);
     }
     return state;
-}
+};
 
-function invMixColumns(state) {
+// Apply inverse MixColumns transformation to state
+const invMixColumns = (state) => {
     for (let i = 0; i < 4; i++) {
-        let u = xtime(xtime(state[i][0] ^ state[i][2]));
-        let v = xtime(xtime(state[i][1] ^ state[i][3]));
+        const u = xtime(xtime(state[i][0] ^ state[i][2]));
+        const v = xtime(xtime(state[i][1] ^ state[i][3]));
         state[i][0] ^= u;
         state[i][1] ^= v;
         state[i][2] ^= u;
         state[i][3] ^= v;
     }
     return mixColumns(state);
-}
+};
 
-function bytes2matrix(bytes) {
-    let matrix = [];
+// Convert byte array to 4x4 matrix (column-major order)
+const bytes2matrix = (bytes) => {
+    const matrix = [];
     for (let i = 0; i < 4; i++) {
         matrix[i] = [];
         for (let j = 0; j < 4; j++) {
@@ -195,24 +168,25 @@ function bytes2matrix(bytes) {
         }
     }
     return matrix;
-}
+};
 
-function matrix2bytes(matrix) {
-    let bytes = [];
+// Convert 4x4 matrix to byte array (column-major order)
+const matrix2bytes = (matrix) => {
+    const bytes = [];
     for (let i = 0; i < 4; i++) {
         for (let j = 0; j < 4; j++) {
             bytes[i + 4 * j] = matrix[i][j];
         }
     }
     return bytes;
-}
+};
 
-function zipped_xor(a, b) {
-    return a.map((byte, i) => byte ^ b[i]);
-}
+// XOR two byte arrays element-wise
+const xorBytes = (a, b) => a.map((byte, i) => byte ^ b[i]);
 
-function incr_bytes(bytes) {
-    let out = Array.from(bytes);
+// Increment byte array as a big-endian counter
+const incrementBytes = (bytes) => {
+    const out = Array.from(bytes);
     for (let i = out.length - 1; i >= 0; i--) {
         if (out[i] === 0xFF) {
             out[i] = 0;
@@ -222,247 +196,340 @@ function incr_bytes(bytes) {
         }
     }
     return new Uint8Array(out);
-}
+};
 
-// pads the plaintext to be a multiple of the block size
-function pad(plaintext, blockSize = 16) {
-    let padding = blockSize - (plaintext.length % blockSize);
+// Apply PKCS#7 padding to plaintext
+const pad = (plaintext, blockSize = 16) => {
+    const padding = blockSize - (plaintext.length % blockSize);
     return new Uint8Array([...plaintext, ...new Array(padding).fill(padding)]);
-}
+};
 
-function unpad(padded, blockSize = 16) {
-    console.log("Last 16 bytes of plaintext:", padded.slice(-16));
+// Remove PKCS#7 padding from decrypted data
+const unpad = (padded, blockSize = 16) => {
     if (padded.length === 0 || padded.length % blockSize !== 0) {
         throw new Error('Invalid padded data length');
     }
-
-    let padding = padded[padded.length - 1];
+    
+    const padding = padded[padded.length - 1];
     if (padding < 1 || padding > blockSize) {
-        throw new Error('Invalid padding');
+        throw new Error('Invalid padding value');
     }
-
-    // Optional: verify all padding bytes match
+    
+    // Verify all padding bytes are correct
     for (let i = padded.length - padding; i < padded.length; i++) {
         if (padded[i] !== padding) {
             throw new Error('Invalid padding bytes');
         }
     }
-
+    
     return padded.slice(0, padded.length - padding);
-}
+};
 
-function split_blocks(data, blockSize = 16, padding = true) {
-    console.log(data);
-    console.log('split_blocks:', data.length, 'blockSize:', blockSize, 'padding:', padding);
-    assert(data.length % blockSize === 0 || !padding, 'Data length must be a multiple of block size');
-    let out = [];
-    for(let i = 0; i < data.length; i += blockSize) {
-        let block = data.slice(i, i + blockSize);
-        out.push(block);
+// Split data into blocks of specified size
+const splitBlocks = (data, blockSize = 16) => {
+    assert(data.length % blockSize === 0, 'Data length must be a multiple of block size');
+    const blocks = [];
+    for (let i = 0; i < data.length; i += blockSize) {
+        blocks.push(data.slice(i, i + blockSize));
     }
-    return out;
-}
+    return blocks;
+};
 
+// AES cipher implementation
 class AES {
-
-    static KEY_SIZE_TO_ROUNDS = {16: 10, 24: 12, 32: 14};
-
+    static KEY_SIZE_TO_ROUNDS = { 16: 10, 24: 12, 32: 14 };
+    
     constructor(key) {
+        assert(
+            key.length === 16 || key.length === 24 || key.length === 32,
+            'Invalid key size: must be 16, 24, or 32 bytes'
+        );
+        
         this.key = key;
-        assert(key.length === 16 || key.length === 24 || key.length === 32, 'Invalid key size');
         this.rounds = AES.KEY_SIZE_TO_ROUNDS[key.length];
-        this.key_matrix = this.expandKey(this.key);
-
+        this.keyMatrix = this.expandKey(this.key);
     }
 
     expandKey(key) {
-        let key_columns = bytes2matrix(key);
-        let iterations = Math.floor(key.length / 4);
-        let i = 1;
-        while(key_columns.length < (4 * (this.rounds + 1))) {
-            let word = key_columns[key_columns.length - 1];
-            if(key_columns.length % iterations === 0) {
+        // For AES-128, 192, and 256, start with the key as columns
+        const keyWords = [];
+        for (let i = 0; i < key.length; i += 4) {
+            keyWords.push([key[i], key[i + 1], key[i + 2], key[i + 3]]);
+        }
+        
+        const nk = key.length / 4; // Number of 32-bit words in key
+        const nb = 4; // Number of columns in state (always 4 for AES)
+        const nr = this.rounds; // Number of rounds
+        let rconIndex = 1;
+        
+        // Generate round keys
+        while (keyWords.length < nb * (nr + 1)) {
+            let word = [...keyWords[keyWords.length - 1]];
+            
+            if (keyWords.length % nk === 0) {
+                // Apply key schedule core
                 word = this.circularShift(word);
                 word = this.mapToSBox(word);
-                word[0] ^= r_con[i];
-                i += 1;
-            } else if(key.length === 32 && key_columns.length % iterations === 4) {
+                word[0] ^= R_CON[rconIndex];
+                rconIndex++;
+            } else if (nk > 6 && keyWords.length % nk === 4) {
+                // Additional S-box for AES-256
                 word = this.mapToSBox(word);
             }
-            word = zipped_xor(word, key_columns[key_columns.length - iterations]);
-            key_columns.push(word);
+            
+            // XOR with word nk positions earlier
+            word = xorBytes(word, keyWords[keyWords.length - nk]);
+            keyWords.push(word);
         }
-        // group key words in 4x4 matrix
-        let expandedKey = [];
-        for (let j = 0; j < key_columns.length; j += 4) {
-            expandedKey.push(key_columns.slice(j, j + 4));
+        
+        // Group key words into 4x4 matrices for each round
+        const expandedKey = [];
+        for (let round = 0; round <= nr; round++) {
+            const roundKey = [];
+            for (let col = 0; col < nb; col++) {
+                roundKey.push(keyWords[round * nb + col]);
+            }
+            expandedKey.push(roundKey);
         }
+        
         return expandedKey;
     }
 
-    encrypt_block(block) {
-
+    encryptBlock(block) {
         assert(block.length === 16, 'Block must be 16 bytes');
-
-        let initial_state = bytes2matrix(block);
-        initial_state = addRoundKey(initial_state, this.key_matrix[0]);
-
-        for(let i = 1; i < this.rounds; i++) {
-            initial_state = subBytes(initial_state);
-            initial_state = shiftRows(initial_state);
-            initial_state = mixColumns(initial_state);
-            initial_state = addRoundKey(initial_state, this.key_matrix[i]);
+        
+        let state = bytes2matrix(block);
+        state = addRoundKey(state, this.keyMatrix[0]);
+        
+        // Main rounds
+        for (let i = 1; i < this.rounds; i++) {
+            state = subBytes(state);
+            state = shiftRows(state);
+            state = mixColumns(state);
+            state = addRoundKey(state, this.keyMatrix[i]);
         }
-
-        initial_state = subBytes(initial_state);
-        initial_state = shiftRows(initial_state);
-        initial_state = addRoundKey(initial_state, this.key_matrix[this.rounds]);
-
-        return matrix2bytes(initial_state);
-
+        
+        // Final round (no MixColumns)
+        state = subBytes(state);
+        state = shiftRows(state);
+        state = addRoundKey(state, this.keyMatrix[this.rounds]);
+        
+        return matrix2bytes(state);
     }
 
-    encrypt_cbc(blocks, iv) {
-        assert(blocks.length > 0, 'Blocks must not be empty');
+    encryptCBC(plaintext, iv) {
+        assert(plaintext.length > 0, 'Plaintext must not be empty');
         assert(iv.length === 16, 'IV must be 16 bytes');
-        blocks = pad(blocks);
-        let encrypted_blocks = [];
-        let previous_block = iv;
-        for (let block of split_blocks(blocks)) {
-            assert(block.length === 16, 'Block must be 16 bytes');
-            let xor_block = zipped_xor(block, previous_block);
-            let encrypted_block = this.encrypt_block(xor_block);
-            encrypted_blocks.push(encrypted_block);
-            previous_block = encrypted_block;
+        
+        const paddedData = pad(plaintext);
+        const encryptedBlocks = [];
+        let previousBlock = iv;
+        
+        for (const block of splitBlocks(paddedData)) {
+            const xorBlock = xorBytes(block, previousBlock);
+            const encryptedBlock = this.encryptBlock(xorBlock);
+            encryptedBlocks.push(encryptedBlock);
+            previousBlock = encryptedBlock;
         }
-        return encrypted_blocks;
+        
+        return encryptedBlocks;
     }
 
-    decrypt_block(block) {
-
+    decryptBlock(block) {
         assert(block.length === 16, 'Block must be 16 bytes');
-
-        let initial_state = bytes2matrix(block);
-
-        initial_state = addRoundKey(initial_state, this.key_matrix[this.rounds]);
+        
+        let state = bytes2matrix(block);
+        state = addRoundKey(state, this.keyMatrix[this.rounds]);
+        
+        // Main rounds
         for (let i = this.rounds - 1; i > 0; i--) {
-            initial_state = invShiftRows(initial_state);
-            initial_state = invSubBytes(initial_state);
-            initial_state = addRoundKey(initial_state, this.key_matrix[i]);
-            initial_state = invMixColumns(initial_state);
+            state = invShiftRows(state);
+            state = invSubBytes(state);
+            state = addRoundKey(state, this.keyMatrix[i]);
+            state = invMixColumns(state);
         }
-        initial_state = invShiftRows(initial_state);
-        initial_state = invSubBytes(initial_state);
-        initial_state = addRoundKey(initial_state, this.key_matrix[0]);
-
-        return matrix2bytes(initial_state);
-
+        
+        // Final round (no InvMixColumns)
+        state = invShiftRows(state);
+        state = invSubBytes(state);
+        state = addRoundKey(state, this.keyMatrix[0]);
+        
+        return matrix2bytes(state);
     }
 
-    decrypt_cbc(blocks, iv) {
-        assert(blocks.length > 0, 'Blocks must not be empty');
+    decryptCBC(encryptedBlocks, iv) {
+        assert(encryptedBlocks.length > 0, 'Encrypted blocks must not be empty');
         assert(iv.length === 16, 'IV must be 16 bytes');
-        let decrypted_blocks = [];
-        let previous_block = iv;
-        for (let block of blocks) {
+        
+        const decryptedBlocks = [];
+        let previousBlock = iv;
+        
+        for (const block of encryptedBlocks) {
             assert(block.length === 16, 'Block must be 16 bytes');
-            let decrypted_block = this.decrypt_block(block);
-            let plaintext_block = zipped_xor(decrypted_block, previous_block);
-            decrypted_blocks.push(plaintext_block);
-            previous_block = block;
+            const decryptedBlock = this.decryptBlock(block);
+            const plaintextBlock = xorBytes(decryptedBlock, previousBlock);
+            decryptedBlocks.push(plaintextBlock);
+            previousBlock = block;
         }
-
-        return unpad(
-            decrypted_blocks.reduce((acc, curr) => acc.concat(curr), []),
-            16
-        );
+        
+        // Flatten blocks and remove padding
+        const flattened = decryptedBlocks.reduce((acc, curr) => [...acc, ...curr], []);
+        return unpad(flattened, 16);
     }
 
     circularShift(word) {
         return [word[1], word[2], word[3], word[0]];
     }
-
-    mapToSBox(xs) {
-        return xs.map(x => s_box[x]);
+    
+    mapToSBox(bytes) {
+        return bytes.map(byte => S_BOX[byte]);
     }
 }
 
-async function pbkdf2(password, salt, iterations) {
-    const encoder = new TextEncoder();
-    const keyMaterial = await crypto.subtle.importKey(
-        "raw",
-        encoder.encode(password),
-        { name: "PBKDF2" },
-        false,
-        ["deriveBits", "deriveKey"]
-    );
-    const derivedBits = await crypto.subtle.deriveBits(
-        {
-            name: "PBKDF2",
-            salt: salt,
-            iterations: iterations,
-            hash: "SHA-256"
-        },
-        keyMaterial,
-        384 // 16+16+16 bytes = 48 bytes = 384 bits
-    );
-    return new Uint8Array(derivedBits);
-}
-
-async function getKeyIV(password, salt, iterations = 100000) {
-   const stretched = await pbkdf2(password, salt, iterations);
-   const key = stretched.subarray(0, 16);
-   const iv = stretched.subarray(16, 32);
-   const hmac = stretched.subarray(32, 48);
-   return { hmac, key, iv };
-}
-
-async function encrypt(text, password = 'a simple password') {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const { hmac, key, iv } = await getKeyIV(password, salt);
-    const aes = new AES(key);
-    const encoder = new TextEncoder();
-    const textBytes = encoder.encode(text);
-    console.log('textBytes:', textBytes);
-    console.log('iv:', iv);
-    const encrypted = aes.encrypt_cbc(textBytes, iv);
-    const output = new Uint8Array(salt.length + hmac.length + iv.length + encrypted.length * 16);
-    output.set(salt, 0);
-    output.set(hmac, salt.length);
-    output.set(iv, salt.length + hmac.length);
-    for (let i = 0; i < encrypted.length; i++) {
-        output.set(encrypted[i], salt.length + hmac.length + iv.length + i * 16);
+// Derive key material using PBKDF2 with SHA-256
+const pbkdf2 = async (password, salt, iterations) => {
+    try {
+        const encoder = new TextEncoder();
+        const keyMaterial = await crypto.subtle.importKey(
+            "raw",
+            encoder.encode(password),
+            { name: "PBKDF2" },
+            false,
+            ["deriveBits", "deriveKey"]
+        );
+        
+        const derivedBits = await crypto.subtle.deriveBits(
+            {
+                name: "PBKDF2",
+                salt: salt,
+                iterations: iterations,
+                hash: "SHA-256"
+            },
+            keyMaterial,
+            384 // 48 bytes = 384 bits (16 for key + 16 for IV + 16 for HMAC)
+        );
+        
+        return new Uint8Array(derivedBits);
+    } catch (error) {
+        throw new Error(`PBKDF2 key derivation failed: ${error.message}`);
     }
-    console.log('key:', key);
-    window.KEY = key; // Store the key in the global window object for decryption
-    return { output, key } ;
-}
+};
 
-function decrypt(text, key) {
+// Derive encryption key, IV, and HMAC key from password
+const deriveKeyMaterial = async (password, salt, iterations = 100000) => {
+    const stretched = await pbkdf2(password, salt, iterations);
+    return {
+        key: stretched.subarray(0, 16),
+        iv: stretched.subarray(16, 32),
+        hmacKey: stretched.subarray(32, 48)
+    };
+};
 
-    key = new Uint8Array(key.split(',').map(Number));
-    assert(key.length === 16, 'Key must be 16 bytes');
-    const aes = new AES(key);
-
-    // convert string list to Uint8Array
-    const data = new Uint8Array(text.split(',').map(Number));
-    assert(data.length >= 48, 'Data must be at least 48 bytes (salt + hmac + iv + encrypted data)');
-
-    const salt = data.subarray(0, 16);
-    const hmac = data.subarray(16, 32);
-    const iv = data.subarray(32, 48);
-    const encryptedBytes = data.subarray(48);
-
-    // Ensure encryptedBytes is a multiple of 16
-    assert(encryptedBytes.length % 16 === 0, 'Encrypted data is not a multiple of block size');
-
-    const encryptedBlocks = [];
-    for (let i = 0; i < encryptedBytes.length; i += 16) {
-        encryptedBlocks.push(encryptedBytes.subarray(i, i + 16));
+// Encrypt text using AES-CBC with PBKDF2 key derivation
+const encrypt = async (text, password = 'a simple password') => {
+    try {
+        // Validate input
+        if (!text) {
+            throw new Error('Text to encrypt cannot be empty');
+        }
+        if (!password) {
+            throw new Error('Password cannot be empty');
+        }
+        
+        // Generate random salt
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        
+        // Derive key material
+        const { key, iv, hmacKey } = await deriveKeyMaterial(password, salt);
+        
+        // Initialize AES cipher
+        const aes = new AES(key);
+        
+        // Convert text to bytes
+        const encoder = new TextEncoder();
+        const textBytes = encoder.encode(text);
+        
+        // Encrypt data
+        const encryptedBlocks = aes.encryptCBC(textBytes, iv);
+        
+        // Combine all components into output
+        const encryptedLength = encryptedBlocks.length * 16;
+        const output = new Uint8Array(salt.length + hmacKey.length + iv.length + encryptedLength);
+        
+        output.set(salt, 0);
+        output.set(hmacKey, salt.length);
+        output.set(iv, salt.length + hmacKey.length);
+        
+        let offset = salt.length + hmacKey.length + iv.length;
+        for (const block of encryptedBlocks) {
+            output.set(block, offset);
+            offset += 16;
+        }
+        
+        // Store key globally for demo purposes (not recommended in production)
+        if (typeof window !== 'undefined') {
+            window.KEY = key;
+        }
+        
+        return { output, key };
+    } catch (error) {
+        throw new Error(`Encryption failed: ${error.message}`);
     }
+};
 
-    console.log(encryptedBlocks.length, 'encrypted blocks:', encryptedBlocks);
+// Decrypt data using AES-CBC
+const decrypt = (encryptedData, key) => {
+    try {
+        // Parse key if provided as string
+        const keyBytes = typeof key === 'string' 
+            ? new Uint8Array(key.split(',').map(Number))
+            : new Uint8Array(key);
+        
+        assert(keyBytes.length === 16, 'Key must be 16 bytes');
+        
+        // Parse encrypted data if provided as string
+        const data = typeof encryptedData === 'string'
+            ? new Uint8Array(encryptedData.split(',').map(Number))
+            : new Uint8Array(encryptedData);
+        
+        assert(data.length >= 48, 'Invalid encrypted data format');
+        
+        // Extract components
+        const salt = data.subarray(0, 16);
+        const hmacKey = data.subarray(16, 32);
+        const iv = data.subarray(32, 48);
+        const encryptedBytes = data.subarray(48);
+        
+        // Validate encrypted data length
+        assert(
+            encryptedBytes.length % 16 === 0,
+            'Encrypted data length must be a multiple of 16'
+        );
+        
+        // Split encrypted data into blocks
+        const encryptedBlocks = [];
+        for (let i = 0; i < encryptedBytes.length; i += 16) {
+            encryptedBlocks.push(encryptedBytes.subarray(i, i + 16));
+        }
+        
+        // Initialize AES cipher and decrypt
+        const aes = new AES(keyBytes);
+        const decrypted = aes.decryptCBC(encryptedBlocks, iv);
+        
+        // Convert bytes to text
+        return new TextDecoder().decode(new Uint8Array(decrypted));
+    } catch (error) {
+        throw new Error(`Decryption failed: ${error.message}`);
+    }
+};
 
-    const decrypted = aes.decrypt_cbc(encryptedBlocks, iv);
-    return new TextDecoder().decode(new Uint8Array(decrypted));
+// Export for Node.js environment
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        AES,
+        encrypt,
+        decrypt,
+        pbkdf2,
+        deriveKeyMaterial
+    };
 }
